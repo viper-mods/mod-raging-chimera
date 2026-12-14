@@ -24,6 +24,10 @@ Built from verified GTA VI 1.0.2.1 wildlife assets, the **Raging Chimera** fuses
      - **Chimera Roar & Fire-Strike:** `LMB` or `RB / R1`
      - **Safe Dismount:** `F` or `Y / Triangle` (includes mid-air safe landing buffer)
 
+3. **Non-Invasive DualSense & DualSense Edge Support**
+   - Full USB & Bluetooth adaptive triggers (`R2` wing-beat/boost thrust, `L2` airspeed swoop air-brake, boss roar pulses), dual-motor wing-flap & combat shockwave haptics, and dynamic phase/flight Lightbar LED (Amber / Pulsing Crimson / Gold / Teal / Flame Orange).
+   - Zero inline hooks, never writes Edge firmware/NVRAM profile reports, cooperates with `DualSense Options`, and immediately releases triggers/motors/LED when inactive or in menus. Configure under **`F8 > DualSense & Haptics`** or in the VIper Launcher UI.
+
 ## Credits
 - Requested by `bobinson (@sirbobinson)` in `#mod-requests`
 - Built by **VIper Community**

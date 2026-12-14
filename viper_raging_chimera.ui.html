@@ -110,6 +110,24 @@
     outline: none;
   }
   input[type="text"]:focus { border-color: var(--amber); }
+  .slider-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  input[type="range"] {
+    flex: 1;
+    accent-color: var(--amber);
+    cursor: pointer;
+  }
+  .slider-val {
+    min-width: 40px;
+    text-align: right;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--gold);
+    font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  }
   .preview {
     display: flex;
     align-items: center;
@@ -235,6 +253,63 @@
     </div>
 
     <div class="card">
+      <div class="section-title">DualSense &amp; DualSense Edge Feedback</div>
+      <div class="toggle-list">
+        <div class="toggle-row">
+          <div class="toggle-copy">
+            <strong>DualSense &amp; Edge Support</strong>
+            <span>Non-invasive USB &amp; Bluetooth feedback (auto-releases cleanly when Chimera is inactive).</span>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="dualsense_enabled" checked />
+            <span class="track"><span class="thumb"></span></span>
+          </label>
+        </div>
+
+        <div class="toggle-row">
+          <div class="toggle-copy">
+            <strong>Adaptive Triggers (R2 / L2)</strong>
+            <span>R2 wing-beat &amp; climb/boost feel, L2 airspeed swoop brake, and boss roar pulses.</span>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="dualsense_triggers" checked />
+            <span class="track"><span class="thumb"></span></span>
+          </label>
+        </div>
+
+        <div class="toggle-row">
+          <div class="toggle-copy">
+            <strong>Haptics &amp; Rumble</strong>
+            <span>Rhythmic wing-flap thumps, hunting proximity pulse, dive-bomb &amp; Fire-Strike shockwaves.</span>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="dualsense_haptics" checked />
+            <span class="track"><span class="thumb"></span></span>
+          </label>
+        </div>
+
+        <div class="toggle-row">
+          <div class="toggle-copy">
+            <strong>Phase &amp; Flight Lightbar LED</strong>
+            <span>Amber Stalker · Pulsing Crimson Rage · Gold Tameable · Teal Flight · Flame Fire-Strike.</span>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="dualsense_lightbar" checked />
+            <span class="track"><span class="thumb"></span></span>
+          </label>
+        </div>
+
+        <div class="field">
+          <label for="dualsense_strength">Feedback Strength</label>
+          <div class="slider-row">
+            <input type="range" id="dualsense_strength" min="10" max="100" step="5" value="85" />
+            <span class="slider-val" id="dualsense_strength_val">85%</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
       <div class="section-title">Hotkeys</div>
       <div class="grid">
         <div class="field">
@@ -295,8 +370,10 @@
   function updatePreview() {
     const d = DIFFS.find((x) => x.id === activeDiff) || DIFFS[1];
     const wings = $("colossal_wings").checked ? "Colossal Wings" : "Classic Wings";
+    const ds = $("dualsense_enabled").checked ? ` · DualSense ${$("dualsense_strength").value}%` : "";
     const menu = $("key_menu").value.trim() || "F8";
-    $("previewText").textContent = `${d.name} (${d.sub.split(" · ")[0]}) · ${wings} · ${menu}`;
+    $("dualsense_strength_val").textContent = `${$("dualsense_strength").value}%`;
+    $("previewText").textContent = `${d.name} (${d.sub.split(" · ")[0]}) · ${wings}${ds} · ${menu}`;
     const pill = $("bondPill");
     if ($("tamed").checked) {
       pill.textContent = "Tamed Mount Bonded";
@@ -318,6 +395,11 @@
     $("show_boss_hud").checked = boolOr(mod.show_boss_hud, true);
     $("show_blip").checked = boolOr(mod.show_blip, true);
     $("tamed").checked = boolOr(mod.tamed, false);
+    $("dualsense_enabled").checked = boolOr(mod.dualsense_enabled, true);
+    $("dualsense_triggers").checked = boolOr(mod.dualsense_triggers, true);
+    $("dualsense_haptics").checked = boolOr(mod.dualsense_haptics, true);
+    $("dualsense_lightbar").checked = boolOr(mod.dualsense_lightbar, true);
+    $("dualsense_strength").value = String(Math.min(100, Math.max(10, Number(mod.dualsense_strength ?? 85) || 85)));
     $("key_menu").value = keys.menu || "F8";
     $("key_interact").value = keys.chimera_interact || "E";
     syncDiffs();
@@ -337,14 +419,19 @@
         show_boss_hud: $("show_boss_hud").checked,
         show_blip: $("show_blip").checked,
         tamed: $("tamed").checked,
+        dualsense_enabled: $("dualsense_enabled").checked,
+        dualsense_triggers: $("dualsense_triggers").checked,
+        dualsense_haptics: $("dualsense_haptics").checked,
+        dualsense_lightbar: $("dualsense_lightbar").checked,
+        dualsense_strength: Number($("dualsense_strength").value) || 85,
       },
     };
   }
 
-  ["wild_encounters", "colossal_wings", "show_boss_hud", "show_blip", "tamed"].forEach((id) => {
+  ["wild_encounters", "colossal_wings", "show_boss_hud", "show_blip", "tamed", "dualsense_enabled", "dualsense_triggers", "dualsense_haptics", "dualsense_lightbar"].forEach((id) => {
     $(id).addEventListener("change", updatePreview);
   });
-  ["key_menu", "key_interact"].forEach((id) => $(id).addEventListener("input", updatePreview));
+  ["key_menu", "key_interact", "dualsense_strength"].forEach((id) => $(id).addEventListener("input", updatePreview));
 
   $("saveBtn").addEventListener("click", () => {
     if (window.viperMod && window.viperMod.saveParsed) {
@@ -369,6 +456,11 @@
         show_boss_hud: true,
         show_blip: true,
         tamed: false,
+        dualsense_enabled: true,
+        dualsense_triggers: true,
+        dualsense_haptics: true,
+        dualsense_lightbar: true,
+        dualsense_strength: 85,
       },
     });
   });

@@ -16,6 +16,7 @@ extern crate alloc;
 
 mod ai;
 mod config;
+mod dualsense;
 mod models;
 mod mount;
 mod natives;
@@ -37,8 +38,9 @@ use viper::{
 use viper_rt::keys::{self, Key as RtKey, KeyState};
 use viper_rt::pad::{self, PadButton};
 
-use crate::ai::{BossAction, BossBrain, BossPhase, TargetContext};
+use crate::ai::{BossAction, BossBrain, BossPhase, Maneuver, TargetContext};
 use crate::config::Config;
+use crate::dualsense::{ChimeraFeedbackInput, DualSenseDriver, HapticImpulse};
 use crate::models::{
     candidate_models, compute_part_pose, PartRole, CORE_CANDIDATES, RIDER_SADDLE_OFFSET,
 };
@@ -89,6 +91,7 @@ struct PendingCoreSpawn {
 struct ModState {
     cfg: Config,
     natives: ChimeraNatives,
+    ds: DualSenseDriver,
     rig: Option<ChimeraRig>,
     pending_core: Option<PendingCoreSpawn>,
     last_tick_ms: u64,
@@ -105,6 +108,7 @@ impl ModState {
         Self {
             cfg,
             natives: ChimeraNatives::default(),
+            ds: DualSenseDriver::default(),
             rig: None,
             pending_core: None,
             last_tick_ms: 0,
@@ -147,6 +151,7 @@ fn desired_part_roles(colossal_wings: bool) -> Vec<PartRole> {
 
 fn despawn_chimera(g: &Game<'_>, state: &SharedState) {
     let mut st = state.borrow_mut();
+    st.ds.release();
     st.pending_core = None;
     let Some(rig) = st.rig.take() else {
         return;
@@ -382,6 +387,7 @@ fn try_spawn_pending_parts(g: &Game<'_>, state: &SharedState) {
 
 fn perform_tame(g: &Game<'_>, state: &SharedState) -> bool {
     let mut st = state.borrow_mut();
+    st.ds.release();
     let Some(rig) = &mut st.rig else {
         return false;
     };
@@ -398,6 +404,7 @@ fn perform_tame(g: &Game<'_>, state: &SharedState) -> bool {
     let pos = rig.brain.pos;
     st.cfg.tamed = true;
     st.cfg.save(g);
+    st.ds.trigger_impulse(HapticImpulse::TamedBond, g.now_ms());
     drop(st);
 
     play_aura_burst(g, pos, 3.6, [1.0, 0.85, 0.25, 1.0], false);
@@ -414,6 +421,7 @@ fn mount_chimera(g: &Game<'_>, state: &SharedState) -> Result<()> {
     }
     let ph = me.handle()?;
     let mut st = state.borrow_mut();
+    st.ds.release();
     let Some(rig) = &mut st.rig else {
         return Err(Error::NotFound);
     };
@@ -450,6 +458,7 @@ fn dismount_chimera(g: &Game<'_>, state: &SharedState) -> Result<()> {
     let now = g.now_ms();
 
     let mut st = state.borrow_mut();
+    st.ds.release();
     let Some(rig) = &mut st.rig else {
         return Ok(());
     };
@@ -487,19 +496,28 @@ fn sample_flight_input(g: &Game<'_>, now: u64) -> FlightInput {
     let pad_st = pad::read_game_pad(now);
 
     let mut throttle = -controls::value(g, controls::MOVE_UD);
+    // Native DualSense / DualSense Edge left-stick fallback (no XInput wrapper required).
+    let stick_y = (pad_st.left_stick_y as f32) / 32767.0;
+    if stick_y.abs() > 0.14 && throttle.abs() < stick_y.abs() {
+        throttle = stick_y;
+    }
     if kt.is_down(RtKey::W) { throttle = 1.0; }
     if kt.is_down(RtKey::S) { throttle = -1.0; }
 
     let mut steer = controls::value(g, controls::MOVE_LR);
+    let stick_x = (pad_st.left_stick_x as f32) / 32767.0;
+    if stick_x.abs() > 0.14 && steer.abs() < stick_x.abs() {
+        steer = stick_x;
+    }
     if kt.is_down(RtKey::D) { steer = 1.0; }
     if kt.is_down(RtKey::A) { steer = -1.0; }
 
     let ascend = kt.is_down(RtKey::Space)
-        || pad_st.right_trigger > 45
+        || pad_st.right_trigger > 35
         || controls::pressed(g, controls::JUMP);
     let descend = kt.is_down(RtKey::Ctrl)
         || kt.is_down(RtKey::C)
-        || pad_st.left_trigger > 45;
+        || pad_st.left_trigger > 35;
     let boost = kt.is_down(RtKey::Shift)
         || pad_st.is_down(PadButton::A)
         || controls::pressed(g, controls::SPRINT);
@@ -581,6 +599,7 @@ fn tick_chimera(g: &Game<'_>, state: &SharedState) -> Result<()> {
 
     let has_rig = state.borrow().rig.is_some();
     if !has_rig {
+        state.borrow_mut().ds.release();
         return Ok(());
     }
 
@@ -635,6 +654,7 @@ fn tick_chimera(g: &Game<'_>, state: &SharedState) -> Result<()> {
     // Advance either: (A) Mounted Flight, (B) Tamed Companion Follow, or (C) Smart Wild Boss AI.
     let mut fired_strike = false;
     let mut boss_action = BossAction::None;
+    let mut last_flight_input = FlightInput::default();
 
     if phase == BossPhase::Tamed && mounted {
         // Sample inputs BEFORE disabling on-foot JUMP/ATTACK so Space & LMB always register!
@@ -652,6 +672,7 @@ fn tick_chimera(g: &Game<'_>, state: &SharedState) -> Result<()> {
         }
 
         let input = sample_flight_input(g, now);
+        last_flight_input = input;
         controls::disable(g, controls::JUMP);
         controls::disable(g, controls::ATTACK);
 
@@ -779,6 +800,7 @@ fn tick_chimera(g: &Game<'_>, state: &SharedState) -> Result<()> {
 
     // Enact Mounted Fire-Strike breath attack!
     if fired_strike {
+        state.borrow_mut().ds.trigger_impulse(HapticImpulse::FireStrike, now);
         let (origin, fwd) = {
             let st = state.borrow();
             let r = st.rig.as_ref().unwrap();
@@ -827,6 +849,44 @@ fn tick_chimera(g: &Game<'_>, state: &SharedState) -> Result<()> {
         }
     }
 
+    // Drive non-invasive DualSense & DualSense Edge haptics, adaptive triggers & lightbar!
+    let menu_open = g.menu_blocks_game_input();
+    let (cfg_copy, feedback_inp) = {
+        let st = state.borrow();
+        let inp = match &st.rig {
+            Some(r) => ChimeraFeedbackInput {
+                active: true,
+                mounted: r.mounted,
+                phase: r.brain.phase,
+                maneuver: r.brain.maneuver,
+                wing_phase: r.brain.wing_phase,
+                airborne: if r.brain.phase == BossPhase::Tamed { r.flight.airborne } else { r.brain.is_airborne() },
+                speed: if r.brain.phase == BossPhase::Tamed { r.flight.speed() } else { r.brain.vel.length() },
+                boost: r.mounted && last_flight_input.boost,
+                ascend: r.mounted && last_flight_input.ascend,
+                descend: r.mounted && last_flight_input.descend,
+                player_dist: me_pos.distance(r.brain.pos),
+                active_impulse: None,
+            },
+            None => ChimeraFeedbackInput {
+                active: false,
+                mounted: false,
+                phase: BossPhase::Slain,
+                maneuver: Maneuver::BrokenDown,
+                wing_phase: 0.0,
+                airborne: false,
+                speed: 0.0,
+                boost: false,
+                ascend: false,
+                descend: false,
+                player_dist: 999.0,
+                active_impulse: None,
+            },
+        };
+        (st.cfg, inp)
+    };
+    state.borrow_mut().ds.update(g, &cfg_copy, now, menu_open, feedback_inp);
+
     Ok(())
 }
 
@@ -840,11 +900,15 @@ fn handle_boss_action(
     match action {
         BossAction::None => {}
         BossAction::PhaseChanged(BossPhase::RagingTempest) => {
+            let now = g.now_ms();
+            state.borrow_mut().ds.trigger_impulse(HapticImpulse::PhaseEnrage, now);
             let pos = state.borrow().rig.as_ref().map(|r| r.brain.pos).unwrap_or(Vec3::ZERO);
             play_aura_burst(g, pos, 4.0, [1.0, 0.15, 0.05, 1.0], true);
             let _ = g.subtitle("The Chimera ignites in RAGING TEMPEST! Dodge its fiery dive-bombs to stagger it!", 4500);
         }
         BossAction::PhaseChanged(BossPhase::BrokenTameable) => {
+            let now = g.now_ms();
+            state.borrow_mut().ds.trigger_impulse(HapticImpulse::StaggerCrash, now);
             let pos = state.borrow().rig.as_ref().map(|r| r.brain.pos).unwrap_or(Vec3::ZERO);
             if let Some(b) = state.borrow().rig.as_ref().and_then(|r| r.blip) {
                 let _ = g.set_blip_style(b, BlipType::FLASH, true);
@@ -854,7 +918,12 @@ fn handle_boss_action(
         }
         BossAction::PhaseChanged(_) => {}
         BossAction::MeleeStrike { damage, tail_whip } => {
-            state.borrow_mut().natives.damage_ped(me, Some(core_ped), damage);
+            let now = g.now_ms();
+            {
+                let mut st = state.borrow_mut();
+                st.ds.trigger_impulse(HapticImpulse::MeleeHit, now);
+                st.natives.damage_ped(me, Some(core_ped), damage);
+            }
             if let Ok(p) = me.position() {
                 play_aura_burst(g, p, 1.4, [1.0, 0.35, 0.08, 0.9], true);
             }
@@ -868,10 +937,15 @@ fn handle_boss_action(
             );
         }
         BossAction::DiveWarning { target } => {
+            state.borrow_mut().ds.trigger_impulse(HapticImpulse::RoarTelegraph, g.now_ms());
             play_aura_burst(g, target, 3.2, [1.0, 0.55, 0.05, 1.0], true);
             let _ = g.subtitle("CHIMERA ROARS! Fiery Dive-Bomb incoming — DODGE NOW!", 1700);
         }
         BossAction::DiveImpact { at, missed_stagger, damage } => {
+            state.borrow_mut().ds.trigger_impulse(
+                if missed_stagger { HapticImpulse::StaggerCrash } else { HapticImpulse::DiveImpact },
+                g.now_ms(),
+            );
             let _ = g.add_explosion(at, 0, if missed_stagger { 0.15 } else { 0.9 }, true, false, 0.85);
             let _ = g.start_fire(at);
             play_aura_burst(g, at, 3.6, [1.0, 0.30, 0.05, 1.0], true);
@@ -946,8 +1020,27 @@ impl ChimeraMenu {
                 .description("Shows boss HP bar, stagger alerts, and flight speed/altitude"),
             Row::toggle("Radar Blip", st.cfg.show_blip)
                 .description("Shows red hunter blip / green bonded mount blip on radar"),
+            Row::submenu("DualSense & Haptics")
+                .description("Configure DualSense & Edge adaptive triggers, wing-beat haptics, lightbar & strength"),
             Row::action("Reset Tamed Bond")
                 .description("Clears saved tamed state so you can earn the hunt again"),
+        ]
+    }
+
+    fn build_dualsense_rows(&self) -> Vec<Row> {
+        let st = self.state.borrow();
+        let status = st.ds.status_label();
+        vec![
+            Row::toggle("DualSense & Edge Feedback", st.cfg.dualsense_enabled)
+                .description(&format!("Master toggle (Status: {status}; auto-releases when Chimera is inactive)")),
+            Row::toggle("Adaptive Triggers (R2 / L2)", st.cfg.dualsense_triggers)
+                .description("R2 wing-beat & boost resistance, L2 airspeed air-brake, boss roar pulse"),
+            Row::toggle("Haptics & Rumble", st.cfg.dualsense_haptics)
+                .description("Wing-flap thumps, hunting proximity pulse, dive-bomb & Fire-Strike shockwaves"),
+            Row::toggle("Phase & Flight Lightbar LED", st.cfg.dualsense_lightbar)
+                .description("Amber Stalker · Crimson Rage · Gold Tameable · Teal Flight · Flame Fire-Strike"),
+            Row::action(&format!("Feedback Strength: {}%", st.cfg.dualsense_strength))
+                .description("Cycle DualSense haptic & trigger intensity (25% / 50% / 75% / 85% / 100%)"),
         ]
     }
 }
@@ -959,7 +1052,7 @@ impl MenuHandler for ChimeraMenu {
 
     fn event(&mut self, g: &Game<'_>, menu: &mut Menu, event: Event) -> Result<()> {
         match event {
-            Event::Selected { row, .. } => match row {
+            Event::Selected { page: 1, row } => match row {
                 0 => {
                     let msg = request_spawn_chimera(g, &self.state, false)?;
                     let _ = g.notify(&msg);
@@ -1001,6 +1094,9 @@ impl MenuHandler for ChimeraMenu {
                     if let Some(p) = menu.page_mut() { p.set_rows(self.build_rows()); }
                 }
                 9 => {
+                    menu.push(Page::new(2, "DualSense & Haptics", self.build_dualsense_rows()));
+                }
+                10 => {
                     {
                         let mut st = self.state.borrow_mut();
                         st.cfg.tamed = false;
@@ -1011,13 +1107,38 @@ impl MenuHandler for ChimeraMenu {
                 }
                 _ => {}
             },
-            Event::Toggled { row, on, .. } => {
+            Event::Selected { page: 2, row: 4 } => {
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.cfg.dualsense_strength = Config::next_strength(st.cfg.dualsense_strength);
+                    st.cfg.save(g);
+                }
+                if let Some(p) = menu.page_mut() { p.set_rows(self.build_dualsense_rows()); }
+            }
+            Event::Toggled { page: 1, row, on } => {
                 let mut st = self.state.borrow_mut();
                 match row {
                     5 => st.cfg.colossal_wings = on,
                     6 => st.cfg.wild_encounters = on,
                     7 => st.cfg.show_boss_hud = on,
                     8 => st.cfg.show_blip = on,
+                    _ => {}
+                }
+                st.cfg.save(g);
+            }
+            Event::Toggled { page: 2, row, on } => {
+                let mut st = self.state.borrow_mut();
+                match row {
+                    0 => {
+                        st.cfg.dualsense_enabled = on;
+                        if !on { st.ds.release(); }
+                    }
+                    1 => {
+                        st.cfg.dualsense_triggers = on;
+                        if !on { st.ds.release(); }
+                    }
+                    2 => st.cfg.dualsense_haptics = on,
+                    3 => st.cfg.dualsense_lightbar = on,
                     _ => {}
                 }
                 st.cfg.save(g);
@@ -1071,10 +1192,12 @@ fn register(m: &mut Mod) {
     m.on_start(move |g| {
         st_start.borrow_mut().natives.ensure();
         viper::log!(
-            "raging-chimera v0.1.0 started (difficulty={}, tamed={}, colossal_wings={})",
+            "raging-chimera v0.1.1 started (difficulty={}, tamed={}, colossal_wings={}, dualsense={}@{}%)",
             st_start.borrow().cfg.difficulty.slug(),
             st_start.borrow().cfg.tamed,
-            st_start.borrow().cfg.colossal_wings
+            st_start.borrow().cfg.colossal_wings,
+            st_start.borrow().cfg.dualsense_enabled,
+            st_start.borrow().cfg.dualsense_strength
         );
         let st_loop = Rc::clone(&st_start);
         g.every(50, move |g| {
@@ -1088,6 +1211,7 @@ fn register(m: &mut Mod) {
     let st_unload = Rc::clone(&state);
     m.on_unload(move |g| {
         despawn_chimera(g, &st_unload);
+        st_unload.borrow_mut().ds.shutdown();
         Ok(())
     });
 

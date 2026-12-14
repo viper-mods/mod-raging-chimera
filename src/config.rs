@@ -82,6 +82,16 @@ pub struct Config {
     pub show_boss_hud: bool,
     pub show_blip: bool,
     pub tamed: bool,
+    /// Master toggle for DualSense & DualSense Edge feedback (default ON).
+    pub dualsense_enabled: bool,
+    /// Adaptive Triggers (R2 wing thrust / L2 swoop air-brake / roar pulse).
+    pub dualsense_triggers: bool,
+    /// Haptics & dual-motor rumble (wing flaps, proximity pulse, combat shockwaves).
+    pub dualsense_haptics: bool,
+    /// Dynamic phase & flight Lightbar RGB LED (cleanly released on exit).
+    pub dualsense_lightbar: bool,
+    /// Feedback intensity percentage (`25..=100`, default `85`).
+    pub dualsense_strength: u8,
 }
 
 impl Default for Config {
@@ -93,11 +103,30 @@ impl Default for Config {
             show_boss_hud: true,
             show_blip: true,
             tamed: false,
+            dualsense_enabled: true,
+            dualsense_triggers: true,
+            dualsense_haptics: true,
+            dualsense_lightbar: true,
+            dualsense_strength: 85,
         }
     }
 }
 
 impl Config {
+    pub const fn clamp_strength(v: u64) -> u8 {
+        if v < 10 { 10 } else if v > 100 { 100 } else { v as u8 }
+    }
+
+    pub const fn next_strength(cur: u8) -> u8 {
+        match cur {
+            0..=37 => 50,
+            38..=62 => 75,
+            63..=80 => 85,
+            81..=94 => 100,
+            _ => 25,
+        }
+    }
+
     pub fn from_mod(m: &mut Mod) -> Self {
         let mut cfg = Self::default();
         if let Some(s) = m.setting("difficulty") {
@@ -118,6 +147,21 @@ impl Config {
         if let Some(v) = m.setting_bool("tamed") {
             cfg.tamed = v;
         }
+        if let Some(v) = m.setting_bool("dualsense_enabled") {
+            cfg.dualsense_enabled = v;
+        }
+        if let Some(v) = m.setting_bool("dualsense_triggers") {
+            cfg.dualsense_triggers = v;
+        }
+        if let Some(v) = m.setting_bool("dualsense_haptics") {
+            cfg.dualsense_haptics = v;
+        }
+        if let Some(v) = m.setting_bool("dualsense_lightbar") {
+            cfg.dualsense_lightbar = v;
+        }
+        if let Some(v) = m.setting_u64("dualsense_strength") {
+            cfg.dualsense_strength = Self::clamp_strength(v);
+        }
         cfg
     }
 
@@ -129,6 +173,11 @@ impl Config {
         let _ = s.set("show_boss_hud", self.show_boss_hud);
         let _ = s.set("show_blip", self.show_blip);
         let _ = s.set("tamed", self.tamed);
+        let _ = s.set("dualsense_enabled", self.dualsense_enabled);
+        let _ = s.set("dualsense_triggers", self.dualsense_triggers);
+        let _ = s.set("dualsense_haptics", self.dualsense_haptics);
+        let _ = s.set("dualsense_lightbar", self.dualsense_lightbar);
+        let _ = s.set("dualsense_strength", self.dualsense_strength);
     }
 }
 
