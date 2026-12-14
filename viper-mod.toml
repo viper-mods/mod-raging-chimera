@@ -1,0 +1,8 @@
+# What the VIper marketplace needs to know about this mod. The version is the one in Cargo.toml.
+id = "raging-chimera"
+dll = "viper_raging_chimera.dll"
+ui = "viper_raging_chimera.ui.html"
+name = "Raging Chimera"
+description = "Face an intelligent, multi-phase mythical Chimera forged from real GTA VI wildlife (Bengal Tiger body, twin flapping Golden Eagle wings, coiling Burmese Python tail, and a Two-Headed Alligator dorsal crest). It tracks your velocity, adapts to cars/aircraft, dodges gunfire, and executes telegraphed fiery dive-bombs. Dodge its dive to stagger it, break it below 20% HP to TAME it (E / Y / Triangle) or SLAY it for a bounty—then summon, mount, and soar across Leonida with full 3D flight controls and Chimera fire-strike attacks! Press F8 for the Chimera menu."
+license = "GPL-3.0-or-later"
+abi = 2

@@ -1,0 +1,29 @@
+[package]
+name = "raging-chimera"
+description = "Hunt, stagger, tame, and fly a colossal mythical Chimera (Bengal Tiger + flapping Golden Eagle wings + coiling Burmese Python tail + Two-Headed Alligator crest) across Leonida."
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace]
+
+[lib]
+name = "viper_raging_chimera"
+crate-type = ["cdylib"]
+
+[dependencies]
+viper = { git = "https://github.com/viper-community/viper", rev = "6d537714ba34f79ee2bb34f3950ae1873e104033" }
+viper-rt = { git = "https://github.com/viper-community/viper", rev = "6d537714ba34f79ee2bb34f3950ae1873e104033" }
+libm = "0.2"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1
+debug = false
+strip = true

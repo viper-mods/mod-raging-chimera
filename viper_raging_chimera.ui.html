@@ -1,0 +1,382 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Raging Chimera Settings</title>
+<style>
+  :root {
+    --surface: rgba(255, 255, 255, 0.04);
+    --border: rgba(255, 255, 255, 0.09);
+    --border-hi: rgba(255, 255, 255, 0.18);
+    --text: #f4f6fb;
+    --text-dim: #9aa4bf;
+    --text-muted: #687391;
+    --crimson: #ef4444;
+    --amber: #f59e0b;
+    --gold: #fbbf24;
+    --green: #34d399;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: transparent;
+    color: var(--text);
+    font-family: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+    font-size: 13px;
+    line-height: 1.45;
+    padding: 2px;
+  }
+  .stack { display: flex; flex-direction: column; gap: 12px; }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 11px;
+    padding: 13px 14px;
+  }
+  .section-title {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--gold);
+    margin-bottom: 10px;
+  }
+  .diff-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .diff-chip {
+    padding: 9px 10px;
+    border-radius: 9px;
+    background: rgba(10, 12, 19, 0.72);
+    border: 1px solid var(--border);
+    cursor: pointer;
+    user-select: none;
+    transition: border-color 0.15s ease, background 0.15s ease;
+  }
+  .diff-chip:hover { border-color: var(--border-hi); }
+  .diff-chip.active {
+    border-color: rgba(239, 68, 68, 0.65);
+    background: rgba(239, 68, 68, 0.14);
+  }
+  .diff-chip strong { display: block; font-size: 12.5px; font-weight: 600; }
+  .diff-chip span { font-size: 11px; color: var(--text-dim); }
+  .toggle-list { display: flex; flex-direction: column; gap: 12px; }
+  .toggle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .toggle-copy strong { display: block; font-size: 13px; font-weight: 600; }
+  .toggle-copy span { font-size: 11.5px; color: var(--text-dim); }
+  .switch { position: relative; display: inline-flex; align-items: center; cursor: pointer; flex-shrink: 0; }
+  .switch input { position: absolute; opacity: 0; width: 0; height: 0; }
+  .track {
+    width: 40px; height: 22px; border-radius: 999px;
+    background: rgba(255, 255, 255, 0.14);
+    border: 1px solid var(--border-hi);
+    position: relative;
+    transition: background 0.18s ease;
+  }
+  .thumb {
+    position: absolute; top: 2px; left: 2px;
+    width: 16px; height: 16px; border-radius: 50%;
+    background: #fff;
+    transition: transform 0.18s ease;
+  }
+  .switch input:checked + .track {
+    background: linear-gradient(135deg, var(--crimson), var(--amber));
+    border-color: transparent;
+  }
+  .switch input:checked + .track .thumb { transform: translateX(18px); }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .field { display: flex; flex-direction: column; gap: 5px; }
+  .field label { font-size: 11px; font-weight: 500; color: var(--text-dim); }
+  input[type="text"] {
+    width: 100%;
+    background: rgba(10, 12, 19, 0.85);
+    border: 1px solid var(--border-hi);
+    border-radius: 8px;
+    color: var(--text);
+    padding: 7px 9px;
+    font-size: 12.5px;
+    font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+    outline: none;
+  }
+  input[type="text"]:focus { border-color: var(--amber); }
+  .preview {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 9px;
+    background: rgba(10, 12, 19, 0.6);
+    border: 1px solid var(--border);
+  }
+  .preview-text { font-size: 12px; color: var(--text-dim); }
+  .pill {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: rgba(245, 158, 11, 0.18);
+    color: var(--gold);
+    border: 1px solid rgba(245, 158, 11, 0.4);
+    white-space: nowrap;
+  }
+  .pill.tamed {
+    background: rgba(52, 211, 153, 0.16);
+    color: var(--green);
+    border-color: rgba(52, 211, 153, 0.4);
+  }
+  .footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .status { font-size: 12px; color: var(--text-muted); }
+  .status.ok { color: var(--green); }
+  .status code {
+    font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+    font-size: 11px;
+    color: var(--text-dim);
+  }
+  .actions { display: flex; gap: 8px; }
+  button {
+    border: 1px solid var(--border-hi);
+    border-radius: 8px;
+    padding: 7px 14px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    color: var(--text);
+    background: rgba(255, 255, 255, 0.06);
+  }
+  button.primary {
+    border-color: transparent;
+    background: linear-gradient(135deg, var(--crimson), var(--amber));
+    color: #fff;
+  }
+</style>
+</head>
+<body>
+  <div class="stack">
+    <div class="card">
+      <div class="section-title">Chimera Boss Difficulty</div>
+      <div class="diff-grid" id="diffGrid"></div>
+    </div>
+
+    <div class="card">
+      <div class="section-title">Encounters, Visuals &amp; HUD</div>
+      <div class="toggle-list">
+        <div class="toggle-row">
+          <div class="toggle-copy">
+            <strong>Wild Random Encounters</strong>
+            <span>Occasionally spawn a hunting Chimera in Leonida's wilderness &amp; at night.</span>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="wild_encounters" />
+            <span class="track"><span class="thumb"></span></span>
+          </label>
+        </div>
+
+        <div class="toggle-row">
+          <div class="toggle-copy">
+            <strong>Colossal Outer Wing Pinions</strong>
+            <span>Attach extra Black Vulture outer wings for an even wider mythical wingspan.</span>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="colossal_wings" checked />
+            <span class="track"><span class="thumb"></span></span>
+          </label>
+        </div>
+
+        <div class="toggle-row">
+          <div class="toggle-copy">
+            <strong>Boss Health Bar &amp; Phase Alerts</strong>
+            <span>Display live boss HP, phase banner, stagger callouts, and flight telemetry.</span>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="show_boss_hud" checked />
+            <span class="track"><span class="thumb"></span></span>
+          </label>
+        </div>
+
+        <div class="toggle-row">
+          <div class="toggle-copy">
+            <strong>Radar Blip</strong>
+            <span>Show the Chimera on your minimap (red when hunting, green when tamed).</span>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="show_blip" checked />
+            <span class="track"><span class="thumb"></span></span>
+          </label>
+        </div>
+
+        <div class="toggle-row">
+          <div class="toggle-copy">
+            <strong>Tamed Bond Saved</strong>
+            <span>Unlocks Summon &amp; Flight Mount (earned by taming in-game, or toggle to reset).</span>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="tamed" />
+            <span class="track"><span class="thumb"></span></span>
+          </label>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="section-title">Hotkeys</div>
+      <div class="grid">
+        <div class="field">
+          <label for="key_menu">Chimera Menu Key</label>
+          <input type="text" id="key_menu" value="F8" placeholder="F8" />
+        </div>
+        <div class="field">
+          <label for="key_interact">Tame / Mount Prompt Key</label>
+          <input type="text" id="key_interact" value="E" placeholder="E" />
+        </div>
+      </div>
+    </div>
+
+    <div class="preview">
+      <span class="preview-text" id="previewText">Apex (2000 HP) · Colossal Wings · F8</span>
+      <span class="pill" id="bondPill">Wild Hunt Ready</span>
+    </div>
+
+    <div class="footer">
+      <div class="status" id="status">Saved to <code>mods/viper_raging_chimera.toml</code></div>
+      <div class="actions">
+        <button type="button" id="resetBtn">Defaults</button>
+        <button type="button" class="primary" id="saveBtn">Save</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+  const DIFFS = [
+    { id: "normal",    name: "Normal",    sub: "1200 HP · Balanced" },
+    { id: "apex",      name: "Apex",      sub: "2000 HP · Fierce" },
+    { id: "nightmare", name: "Nightmare", sub: "3200 HP · Relentless" },
+  ];
+
+  const $ = (id) => document.getElementById(id);
+  let activeDiff = "apex";
+
+  const grid = $("diffGrid");
+  DIFFS.forEach((d) => {
+    const el = document.createElement("div");
+    el.className = "diff-chip" + (d.id === activeDiff ? " active" : "");
+    el.dataset.diff = d.id;
+    el.innerHTML = `<strong>${d.name}</strong><span>${d.sub}</span>`;
+    el.addEventListener("click", () => {
+      activeDiff = d.id;
+      syncDiffs();
+      updatePreview();
+    });
+    grid.appendChild(el);
+  });
+
+  function syncDiffs() {
+    grid.querySelectorAll(".diff-chip").forEach((c) => {
+      c.classList.toggle("active", c.dataset.diff === activeDiff);
+    });
+  }
+
+  function updatePreview() {
+    const d = DIFFS.find((x) => x.id === activeDiff) || DIFFS[1];
+    const wings = $("colossal_wings").checked ? "Colossal Wings" : "Classic Wings";
+    const menu = $("key_menu").value.trim() || "F8";
+    $("previewText").textContent = `${d.name} (${d.sub.split(" · ")[0]}) · ${wings} · ${menu}`;
+    const pill = $("bondPill");
+    if ($("tamed").checked) {
+      pill.textContent = "Tamed Mount Bonded";
+      pill.className = "pill tamed";
+    } else {
+      pill.textContent = "Wild Hunt Ready";
+      pill.className = "pill";
+    }
+  }
+
+  function boolOr(v, fb) { return v !== undefined ? Boolean(v) : fb; }
+
+  function applyState(parsed) {
+    const keys = parsed.keys || {};
+    const mod = parsed.mod || {};
+    activeDiff = DIFFS.some((d) => d.id === mod.difficulty) ? mod.difficulty : "apex";
+    $("wild_encounters").checked = boolOr(mod.wild_encounters, false);
+    $("colossal_wings").checked = boolOr(mod.colossal_wings, true);
+    $("show_boss_hud").checked = boolOr(mod.show_boss_hud, true);
+    $("show_blip").checked = boolOr(mod.show_blip, true);
+    $("tamed").checked = boolOr(mod.tamed, false);
+    $("key_menu").value = keys.menu || "F8";
+    $("key_interact").value = keys.chimera_interact || "E";
+    syncDiffs();
+    updatePreview();
+  }
+
+  function collectParsed() {
+    return {
+      keys: {
+        menu: ($("key_menu").value || "F8").trim(),
+        chimera_interact: ($("key_interact").value || "E").trim(),
+      },
+      mod: {
+        difficulty: activeDiff,
+        wild_encounters: $("wild_encounters").checked,
+        colossal_wings: $("colossal_wings").checked,
+        show_boss_hud: $("show_boss_hud").checked,
+        show_blip: $("show_blip").checked,
+        tamed: $("tamed").checked,
+      },
+    };
+  }
+
+  ["wild_encounters", "colossal_wings", "show_boss_hud", "show_blip", "tamed"].forEach((id) => {
+    $(id).addEventListener("change", updatePreview);
+  });
+  ["key_menu", "key_interact"].forEach((id) => $(id).addEventListener("input", updatePreview));
+
+  $("saveBtn").addEventListener("click", () => {
+    if (window.viperMod && window.viperMod.saveParsed) {
+      window.viperMod.saveParsed(collectParsed());
+    }
+    const st = $("status");
+    st.textContent = "Settings saved!";
+    st.className = "status ok";
+    setTimeout(() => {
+      st.innerHTML = "Saved to <code>mods/viper_raging_chimera.toml</code>";
+      st.className = "status";
+    }, 2200);
+  });
+
+  $("resetBtn").addEventListener("click", () => {
+    applyState({
+      keys: { menu: "F8", chimera_interact: "E" },
+      mod: {
+        difficulty: "apex",
+        wild_encounters: false,
+        colossal_wings: true,
+        show_boss_hud: true,
+        show_blip: true,
+        tamed: false,
+      },
+    });
+  });
+
+  updatePreview();
+  if (window.viperMod && window.viperMod.onConfig) {
+    window.viperMod.onConfig((_raw, parsed) => applyState(parsed));
+  }
+</script>
+</body>
+</html>
