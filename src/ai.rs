@@ -87,6 +87,7 @@ pub struct BossBrain {
     pub pos: Vec3,
     pub vel: Vec3,
     pub heading: f32,
+    pub pitch_rad: f32,
     pub bank_deg: f32,
     pub wing_phase: f32,
     pub orbit_angle: f32,
@@ -111,6 +112,7 @@ impl BossBrain {
             pos: spawn_pos,
             vel: Vec3::ZERO,
             heading: 0.0,
+            pitch_rad: 0.0,
             bank_deg: 0.0,
             wing_phase: 0.0,
             orbit_angle: 0.0,
@@ -258,11 +260,12 @@ impl BossBrain {
 
         match self.maneuver {
             Maneuver::BrokenDown => {
-                // Grounded & panting in Golden Tameable aura for 20 seconds.
-                let gz = target.ground_z_at_chimera + 0.55;
+                // Grounded & panting in Golden Tameable aura for 20 seconds (all 4 paws on ground).
+                let gz = target.ground_z_at_chimera + 0.05;
                 self.pos.z += (gz - self.pos.z) * (dt * 6.0).min(1.0);
                 self.vel = Vec3::ZERO;
                 self.bank_deg *= 0.85;
+                self.pitch_rad *= 0.85;
                 if self.state_timer_s <= 0.0 {
                     // Second Wind if player hesitated too long!
                     self.hp = (self.max_hp * 0.28).max(self.hp + self.max_hp * 0.20);
@@ -275,45 +278,47 @@ impl BossBrain {
             }
             Maneuver::Staggered => {
                 // Crashed after a dodged dive-bomb: 4.5 s weakpoint window (+50% dmg).
-                let gz = target.ground_z_at_chimera + 0.55;
+                let gz = target.ground_z_at_chimera + 0.05;
                 self.pos.z += (gz - self.pos.z) * (dt * 8.0).min(1.0);
                 self.vel = Vec3::ZERO;
                 self.bank_deg *= 0.85;
+                self.pitch_rad *= 0.85;
                 if self.state_timer_s <= 0.0 {
                     if self.stagger_count >= 3 {
                         self.enter_broken_tameable();
                         return BossAction::PhaseChanged(BossPhase::BrokenTameable);
                     }
-                    // Vault back into the sky!
+                    // Vault smoothly back into a low predatory orbit!
                     self.maneuver = Maneuver::CircleOverhead;
                     self.state_timer_s = 3.2;
-                    self.vel = Vec3::new(0.0, 0.0, 14.0);
+                    self.vel = Vec3::new(0.0, 0.0, 9.0);
                 }
                 BossAction::None
             }
             Maneuver::CircleOverhead => {
-                let orbit_r = if target.in_vehicle || target.in_air { 30.0 } else { 22.0 };
+                // Keep the Chimera low, cinematic, and continuously visible in the player's FOV.
+                let orbit_r = if target.in_vehicle || target.in_air { 19.0 } else { 12.5 };
                 let desired_alt = if target.in_air {
-                    (target.pos.z + 12.0).max(target.ground_z_at_chimera + 14.0)
+                    (target.pos.z + 6.5).max(target.ground_z_at_chimera + 7.5)
                 } else {
-                    (target.pos.z + if self.is_raging() { 26.0 } else { 20.0 })
-                        .max(target.ground_z_at_chimera + 12.0)
+                    (target.pos.z + if self.is_raging() { 10.5 } else { 7.5 })
+                        .max(target.ground_z_at_chimera + 6.0)
                 };
-                self.orbit_angle += self.orbit_dir * dt * (1.05 * spd_m);
+                self.orbit_angle += self.orbit_dir * dt * (0.95 * spd_m);
                 let pred = self.predict_intercept(target);
                 let goal = Vec3::new(
                     pred.x + cosf(self.orbit_angle) * orbit_r,
                     pred.y + sinf(self.orbit_angle) * orbit_r,
                     desired_alt,
                 );
-                self.steer_toward(goal, 29.0 * spd_m, dt, target.ground_z_at_chimera + 4.0);
-                self.bank_deg = self.orbit_dir * 26.0;
+                self.steer_toward(goal, 19.0 * spd_m, dt, target.ground_z_at_chimera + 3.0);
+                self.bank_deg += (self.orbit_dir * 24.0 - self.bank_deg) * (dt * 5.0).min(1.0);
 
-                if self.state_timer_s <= 0.0 && flat_dist < 110.0 {
+                if self.state_timer_s <= 0.0 && flat_dist < 95.0 {
                     // Decide smartest next attack based on Phase & whether player is in a vehicle!
                     if self.phase == BossPhase::RagingTempest || target.in_vehicle || target.in_air {
                         self.dive_target = self.predict_intercept(target);
-                        self.dive_target.z = target.ground_z_at_target + 0.6;
+                        self.dive_target.z = target.ground_z_at_target + 0.15;
                         self.maneuver = Maneuver::DiveTelegraph;
                         self.state_timer_s = 1.60;
                         return BossAction::DiveWarning { target: self.dive_target };
@@ -325,20 +330,20 @@ impl BossBrain {
                 BossAction::None
             }
             Maneuver::GunfireEvade => {
-                // Sharp lateral corkscrew juke to dodge bullets and flank the player.
+                // Sharp lateral corkscrew juke to dodge bullets while staying in-frame.
                 let base_yaw = atan2f(-to_target.x, to_target.y);
                 let side_yaw = base_yaw + self.evade_sign * 1.15;
                 let goal = Vec3::new(
-                    self.pos.x - sinf(side_yaw) * 24.0,
-                    self.pos.y + cosf(side_yaw) * 24.0,
-                    (target.pos.z + 18.0).max(target.ground_z_at_chimera + 10.0),
+                    self.pos.x - sinf(side_yaw) * 16.0,
+                    self.pos.y + cosf(side_yaw) * 16.0,
+                    (target.pos.z + 9.5).max(target.ground_z_at_chimera + 6.5),
                 );
-                self.steer_toward(goal, 38.0 * spd_m, dt, target.ground_z_at_chimera + 5.0);
-                self.bank_deg = self.evade_sign * 42.0;
+                self.steer_toward(goal, 26.0 * spd_m, dt, target.ground_z_at_chimera + 3.5);
+                self.bank_deg += (self.evade_sign * 38.0 - self.bank_deg) * (dt * 6.0).min(1.0);
 
                 if self.state_timer_s <= 0.0 {
                     self.dive_target = self.predict_intercept(target);
-                    self.dive_target.z = target.ground_z_at_target + 0.6;
+                    self.dive_target.z = target.ground_z_at_target + 0.15;
                     self.maneuver = Maneuver::DiveTelegraph;
                     self.state_timer_s = 1.45;
                     return BossAction::DiveWarning { target: self.dive_target };
@@ -346,32 +351,33 @@ impl BossBrain {
                 BossAction::None
             }
             Maneuver::FlankPounce => {
-                // Swoops onto a flanking angle right behind/beside the player.
+                // Swoops smoothly onto a flanking angle right beside the player.
                 let pred = self.predict_intercept(target);
-                let goal = Vec3::new(pred.x, pred.y, target.ground_z_at_target + 0.9);
-                self.steer_toward(goal, 34.0 * spd_m, dt, target.ground_z_at_chimera + 0.7);
+                let goal = Vec3::new(pred.x, pred.y, target.ground_z_at_target + 0.25);
+                self.steer_toward(goal, 23.0 * spd_m, dt, target.ground_z_at_chimera + 0.15);
                 self.bank_deg *= 0.9;
 
-                if self.pos.distance(target.pos) < 5.0 || self.state_timer_s <= 0.0 {
+                if self.pos.distance(target.pos) < 5.5 || self.state_timer_s <= 0.0 {
                     self.maneuver = Maneuver::MeleeFrenzy;
-                    self.state_timer_s = 4.2;
+                    self.state_timer_s = 4.6;
                 }
                 BossAction::None
             }
             Maneuver::MeleeFrenzy => {
                 // Aggressive Tiger claw + Serpent tail-whip pursuit on the ground, then vaults airborne.
-                let goal = Vec3::new(target.pos.x, target.pos.y, target.ground_z_at_target + 0.65);
-                self.steer_toward(goal, 14.5 * spd_m, dt, target.ground_z_at_chimera + 0.55);
-                self.bank_deg = 0.0;
+                let goal = Vec3::new(target.pos.x, target.pos.y, target.ground_z_at_target + 0.05);
+                self.steer_toward(goal, 11.5 * spd_m, dt, target.ground_z_at_chimera + 0.0);
+                self.bank_deg *= 0.85;
+                self.pitch_rad *= 0.85;
 
-                if self.state_timer_s <= 0.0 || flat_dist > 22.0 || target.in_air {
+                if self.state_timer_s <= 0.0 || flat_dist > 20.0 || target.in_air {
                     self.orbit_dir = -self.orbit_dir;
                     self.maneuver = Maneuver::CircleOverhead;
-                    self.state_timer_s = if self.is_raging() { 2.6 } else { 3.8 };
+                    self.state_timer_s = if self.is_raging() { 2.8 } else { 3.8 };
                     return BossAction::None;
                 }
 
-                if self.pos.distance(target.pos) <= 3.6 && self.attack_cooldown_s <= 0.0 {
+                if self.pos.distance(target.pos) <= 3.8 && self.attack_cooldown_s <= 0.0 {
                     self.attack_cooldown_s = if self.is_raging() { 1.05 } else { 1.35 };
                     let tail_whip = (self.wing_phase as i32) % 2 == 0;
                     return BossAction::MeleeStrike {
@@ -382,31 +388,32 @@ impl BossBrain {
                 BossAction::None
             }
             Maneuver::DiveTelegraph => {
-                // Hovers high above dive target, roaring and charging crimson flames (1.6 s dodge window!).
+                // Hovers visibly above dive target, roaring and charging crimson flames (1.6 s dodge window!).
                 let perch = Vec3::new(
                     self.dive_target.x,
                     self.dive_target.y,
-                    (self.dive_target.z + 24.0).max(target.ground_z_at_chimera + 14.0),
+                    (self.dive_target.z + 11.5).max(target.ground_z_at_chimera + 8.5),
                 );
-                self.steer_toward(perch, 16.0 * spd_m, dt, target.ground_z_at_chimera + 10.0);
-                // Face player cleanly during telegraph.
+                self.steer_toward(perch, 13.0 * spd_m, dt, target.ground_z_at_chimera + 6.5);
+                // Smoothly turn to face player during telegraph.
                 if flat_dist > 0.5 {
-                    self.heading = atan2f(-to_target.x, to_target.y);
+                    let target_h = atan2f(-to_target.x, to_target.y);
+                    self.heading = lerp_angle(self.heading, target_h, (dt * 7.0).min(1.0));
                 }
-                self.bank_deg = 0.0;
+                self.bank_deg *= 0.85;
 
                 if self.state_timer_s <= 0.0 {
                     self.maneuver = Maneuver::FieryDiveBomb;
-                    self.state_timer_s = 2.4;
+                    self.state_timer_s = 2.6;
                 }
                 BossAction::None
             }
             Maneuver::FieryDiveBomb => {
-                // Supersonic locked-on dive straight into `dive_target`!
-                self.steer_toward(self.dive_target, 54.0 * spd_m, dt, target.ground_z_at_chimera + 0.4);
+                // Smooth, readable locked-on fiery swoop straight into `dive_target`!
+                self.steer_toward(self.dive_target, 32.0 * spd_m, dt, target.ground_z_at_chimera + 0.15);
                 let dist_to_impact = self.pos.distance(self.dive_target);
-                if dist_to_impact <= 3.2 || self.pos.z <= target.ground_z_at_chimera + 1.0 || self.state_timer_s <= 0.0 {
-                    let impact_at = Vec3::new(self.pos.x, self.pos.y, target.ground_z_at_chimera + 0.5);
+                if dist_to_impact <= 3.2 || self.pos.z <= target.ground_z_at_chimera + 0.8 || self.state_timer_s <= 0.0 {
+                    let impact_at = Vec3::new(self.pos.x, self.pos.y, target.ground_z_at_chimera + 0.2);
                     let player_dist = target.pos.distance(impact_at);
                     let missed = player_dist > 4.8;
                     if missed {
@@ -446,8 +453,11 @@ impl BossBrain {
             );
             let flat = sqrtf(self.vel.x * self.vel.x + self.vel.y * self.vel.y);
             if flat > 0.5 {
-                self.heading = atan2f(-self.vel.x, self.vel.y);
+                let target_h = atan2f(-self.vel.x, self.vel.y);
+                self.heading = lerp_angle(self.heading, target_h, (dt * 6.5).min(1.0));
             }
+            let target_pitch = atan2f(self.vel.z, flat.max(2.0)).clamp(-0.65, 0.55);
+            self.pitch_rad += (target_pitch - self.pitch_rad) * (dt * 6.0).min(1.0);
         }
         self.pos = Vec3::new(
             self.pos.x + self.vel.x * dt,
@@ -479,6 +489,17 @@ impl BossBrain {
             extra
         )
     }
+}
+
+fn lerp_angle(cur: f32, target: f32, t: f32) -> f32 {
+    let mut diff = target - cur;
+    while diff > core::f32::consts::PI {
+        diff -= core::f32::consts::TAU;
+    }
+    while diff < -core::f32::consts::PI {
+        diff += core::f32::consts::TAU;
+    }
+    cur + diff * t
 }
 
 #[cfg(test)]

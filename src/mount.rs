@@ -76,7 +76,7 @@ impl FlightState {
         }
 
         // Ground-to-air leap transition on Ascend press (evaluated before banking so takeoff banks immediately).
-        let min_ground_z = ground_z + 0.65;
+        let min_ground_z = ground_z + 0.05;
         if !self.airborne && input.ascend {
             self.airborne = true;
             self.vel.z = 14.0;
@@ -217,7 +217,7 @@ impl FlightState {
             }
         } else {
             // Gently touch down and perch 4.5 m from owner ready to mount!
-            let perch_z = ground_z + 0.65;
+            let perch_z = ground_z + 0.05;
             self.pos.z += (perch_z - self.pos.z) * (dt * 3.5).min(1.0);
             if (self.pos.z - perch_z).abs() < 0.8 {
                 self.airborne = false;
@@ -252,7 +252,7 @@ mod tests {
 
     #[test]
     fn mounted_takeoff_boost_touchdown_and_fire_strike() {
-        let mut fl = FlightState::from_pose(Vec3::new(0.0, 0.0, 10.65), 0.0);
+        let mut fl = FlightState::from_pose(Vec3::new(0.0, 0.0, 10.05), 0.0);
         assert!(!fl.airborne);
 
         // Press Ascend + Boost + Fire Strike -> launches airborne & fires blast!
@@ -291,6 +291,6 @@ mod tests {
             );
         }
         assert!(!fl.airborne);
-        assert!((fl.pos.z - 10.65).abs() < 0.25);
+        assert!((fl.pos.z - 10.05).abs() < 0.25);
     }
 }

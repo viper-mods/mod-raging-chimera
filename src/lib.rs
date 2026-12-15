@@ -20,6 +20,7 @@ mod dualsense;
 mod models;
 mod mount;
 mod natives;
+mod sculpt;
 
 use alloc::format;
 use alloc::rc::Rc;
@@ -32,7 +33,7 @@ use viper::button_prompt::ButtonPrompt;
 use viper::controls;
 use viper::menu::{Event, Menu, MenuHandler, Page, Row};
 use viper::{
-    Args, Blip, BlipType, DamageType, Error, Flow, Game, Key, Mod, Ped, Result,
+    Args, Blip, BlipType, DamageType, Error, Flow, Gait, Game, Key, Mod, Ped, Result,
     ScriptHandle, Vec3,
 };
 use viper_rt::keys::{self, Key as RtKey, KeyState};
@@ -42,10 +43,13 @@ use crate::ai::{BossAction, BossBrain, BossPhase, Maneuver, TargetContext};
 use crate::config::Config;
 use crate::dualsense::{ChimeraFeedbackInput, DualSenseDriver, HapticImpulse};
 use crate::models::{
-    candidate_models, compute_part_pose, PartRole, CORE_CANDIDATES, RIDER_SADDLE_OFFSET,
+    candidate_models, static_part_anchor, PartRole, CORE_CANDIDATES, RIDER_SADDLE_OFFSET,
 };
 use crate::mount::{FlightInput, FlightState};
-use crate::natives::{ground_z_safe, play_aura_burst, ChimeraNatives};
+use crate::natives::{ground_z_safe, play_aura_burst, set_ped_position_smooth, ChimeraNatives};
+use crate::sculpt::{
+    apply_core_sculpt, apply_part_sculpt, resolve_core_attach_bone, PartSculptProfile, SculptAnim,
+};
 
 #[cfg(not(test))]
 viper::register!(register);
@@ -55,11 +59,12 @@ viper::register!(register);
 const CORE_SENTINEL_HP: i32 = 10_000;
 const BOUNTY_REWARD: u32 = 20_000;
 
-/// One constituent ped attached onto the Tiger core.
-#[derive(Clone, Copy, Debug)]
+/// One constituent ped attached once onto the Tiger core, sculpted every frame in `crSkeleton`.
+#[derive(Clone, Debug)]
 struct AttachedPart {
     role: PartRole,
     handle: ScriptHandle,
+    profile: Option<PartSculptProfile>,
 }
 
 /// Active Chimera entity rig & gameplay state.
@@ -71,10 +76,16 @@ struct ChimeraRig {
     brain: BossBrain,
     flight: FlightState,
     mounted: bool,
+    core_frozen: bool,
     blip: Option<Blip>,
     prev_core_hp: i32,
+    cached_gz_chim: f32,
+    cached_gz_target: f32,
+    last_gz_ms: u64,
+    last_ground_task_ms: u64,
     last_vfx_ms: u64,
     last_hud_ms: u64,
+    last_ds_ms: u64,
     last_explosion_dmg_ms: u64,
 }
 
@@ -132,17 +143,14 @@ fn set_ped_invincible(ped: &Ped<'_>, on: bool) {
 fn desired_part_roles(colossal_wings: bool) -> Vec<PartRole> {
     if colossal_wings {
         vec![
-            PartRole::LeftWing,
-            PartRole::RightWing,
-            PartRole::OuterLeftWing,
-            PartRole::OuterRightWing,
+            PartRole::PrimaryWings,
+            PartRole::OuterWings,
             PartRole::SerpentTail,
             PartRole::DorsalCrest,
         ]
     } else {
         vec![
-            PartRole::LeftWing,
-            PartRole::RightWing,
+            PartRole::PrimaryWings,
             PartRole::SerpentTail,
             PartRole::DorsalCrest,
         ]
@@ -191,10 +199,10 @@ fn request_spawn_chimera(g: &Game<'_>, state: &SharedState, tamed: bool) -> Resu
     despawn_chimera(g, state);
     let me = g.player()?;
     let heading = me.heading().unwrap_or(0.0);
-    let ahead_dist = if tamed { 7.5 } else { 26.0 };
+    let ahead_dist = if tamed { 6.5 } else { 18.0 };
     let mut at = me.ahead(ahead_dist)?;
     let gz = ground_z_safe(at);
-    at.z = if tamed { gz + 0.65 } else { (gz + 18.0).max(at.z + 12.0) };
+    at.z = if tamed { gz + 0.05 } else { (gz + 9.0).max(at.z + 7.0) };
 
     state.borrow_mut().pending_core = Some(PendingCoreSpawn {
         at,
@@ -236,7 +244,11 @@ fn try_advance_pending_core(g: &Game<'_>, state: &SharedState) {
 
             let mut st = state.borrow_mut();
             st.pending_core = None;
-            st.natives.set_frozen(core_handle, !req.tamed);
+            let start_frozen = !req.tamed;
+            st.natives.set_frozen(core_handle, start_frozen);
+            if start_frozen {
+                let _ = core_ped.clear_tasks();
+            }
 
             let blip = if st.cfg.show_blip {
                 if let Ok(b) = g.add_blip_on_ped(BlipType::OBJECTIVE, &core_ped) {
@@ -258,6 +270,7 @@ fn try_advance_pending_core(g: &Game<'_>, state: &SharedState) {
             let mut brain = BossBrain::new(st.cfg.difficulty, req.at, req.tamed);
             brain.heading = req.heading;
             let flight = FlightState::from_pose(req.at, req.heading);
+            let gz0 = ground_z_safe(req.at);
 
             st.rig = Some(ChimeraRig {
                 core: core_handle,
@@ -266,10 +279,16 @@ fn try_advance_pending_core(g: &Game<'_>, state: &SharedState) {
                 brain,
                 flight,
                 mounted: false,
+                core_frozen: start_frozen,
                 blip,
                 prev_core_hp: CORE_SENTINEL_HP,
+                cached_gz_chim: gz0,
+                cached_gz_target: gz0,
+                last_gz_ms: 0,
+                last_ground_task_ms: 0,
                 last_vfx_ms: 0,
                 last_hud_ms: 0,
+                last_ds_ms: 0,
                 last_explosion_dmg_ms: 0,
             });
 
@@ -335,6 +354,7 @@ fn try_spawn_pending_parts(g: &Game<'_>, state: &SharedState) {
         (rig.core, rig.brain.pos, rig.brain.heading, items)
     };
 
+    let core_ped_opt = g.ped_from_handle(core_handle);
     let mut still_pending = Vec::new();
     for (role, mut cidx, mut attempts) in pending {
         let cands = candidate_models(role);
@@ -344,16 +364,32 @@ fn try_spawn_pending_parts(g: &Game<'_>, state: &SharedState) {
                 if let Ok(h) = ped.handle() {
                     set_ped_invincible(&ped, true);
                     let _ = ped.set_can_ragdoll(false);
+                    let _ = ped.clear_tasks();
+                    let _ = ped.stand_still(Some(600_000));
                     st.natives.set_collision(h, false);
-                    let pose = compute_part_pose(role, 0.0, false, 0.0, false, false, 0.0);
-                    st.natives.attach(h, core_handle, pose.offset, pose.rot_deg, true);
+                    let bone_idx = core_ped_opt
+                        .as_ref()
+                        .map(|cp| resolve_core_attach_bone(cp, role))
+                        .unwrap_or(0);
+                    let anchor = static_part_anchor(role, bone_idx == 0);
+                    // Attach ONCE at the flush anatomical anchor; all resizing, part-hiding, and
+                    // live wing/tail/crest animation runs smoothly in crSkeleton space every frame.
+                    st.natives.attach(h, core_handle, bone_idx, anchor.offset, anchor.rot_deg, true);
+                    let profile = PartSculptProfile::from_live_ped(&ped, role);
+                    let (kept, hidden) = profile
+                        .as_ref()
+                        .map(|p| (p.kept_count, p.hidden_count))
+                        .unwrap_or((0, 0));
                     if let Some(rig) = &mut st.rig {
-                        rig.parts.push(AttachedPart { role, handle: h });
+                        rig.parts.push(AttachedPart { role, handle: h, profile });
                     }
                     viper::log!(
-                        "raging-chimera: attached {:?} ({:#018x}) onto core",
+                        "raging-chimera: attached {:?} ({:#018x}) bone={} kept={} hidden={}",
                         role,
-                        model.hash()
+                        model.hash(),
+                        bone_idx,
+                        kept,
+                        hidden
                     );
                 }
             }
@@ -433,6 +469,7 @@ fn mount_chimera(g: &Game<'_>, state: &SharedState) -> Result<()> {
     }
 
     rig.mounted = true;
+    rig.core_frozen = true;
     rig.flight.pos = rig.brain.pos;
     rig.flight.heading = rig.brain.heading;
     let core_h = rig.core;
@@ -443,9 +480,9 @@ fn mount_chimera(g: &Game<'_>, state: &SharedState) -> Result<()> {
     st.natives.set_frozen(ph, true);
     st.natives.set_collision(ph, false);
     let _ = me.set_can_ragdoll(false);
-    let _ = me.entity().set_position(saddle_pos);
+    set_ped_position_smooth(&me, saddle_pos);
     let _ = me.entity().set_heading(heading);
-    st.natives.attach(ph, core_h, RIDER_SADDLE_OFFSET, Vec3::ZERO, true);
+    st.natives.attach(ph, core_h, 0, RIDER_SADDLE_OFFSET, Vec3::ZERO, true);
     st.dismount_key_latched = true;
     let _ = g.notify("Mounted Chimera! Space/RT: Fly · Ctrl/LT: Dive · Shift/A: Boost · LMB/RB: Fire-Strike · F/Y: Dismount");
     viper::log!("raging-chimera: player mounted Chimera at ({:.1},{:.1},{:.1})", saddle_pos.x, saddle_pos.y, saddle_pos.z);
@@ -580,9 +617,9 @@ fn tick_chimera(g: &Game<'_>, state: &SharedState) -> Result<()> {
         let prev = st.last_tick_ms;
         st.last_tick_ms = now;
         if prev == 0 {
-            0.05
+            0.016
         } else {
-            ((now.saturating_sub(prev)) as f32 / 1000.0).clamp(0.01, 0.12)
+            ((now.saturating_sub(prev)) as f32 / 1000.0).clamp(0.004, 0.08)
         }
     };
 
@@ -594,8 +631,6 @@ fn tick_chimera(g: &Game<'_>, state: &SharedState) -> Result<()> {
     };
     let me_vel = me.entity().velocity().unwrap_or(Vec3::ZERO);
     let me_veh = me.vehicle().ok().flatten();
-    let gz_target = ground_z_safe(me_pos);
-    let me_in_air = (me_pos.z - gz_target) > 6.0;
 
     let has_rig = state.borrow().rig.is_some();
     if !has_rig {
@@ -609,6 +644,20 @@ fn tick_chimera(g: &Game<'_>, state: &SharedState) -> Result<()> {
         despawn_chimera(g, state);
         return Ok(());
     };
+
+    // Refresh terrain raycasts every 50 ms (cached between 60 FPS frames for low overhead).
+    let (gz_chim, gz_target) = {
+        let mut st = state.borrow_mut();
+        let r = st.rig.as_mut().unwrap();
+        if r.last_gz_ms == 0 || now.saturating_sub(r.last_gz_ms) >= 50 {
+            r.last_gz_ms = now;
+            let chim_p = if r.brain.phase == BossPhase::Tamed { r.flight.pos } else { r.brain.pos };
+            r.cached_gz_chim = ground_z_safe(chim_p);
+            r.cached_gz_target = ground_z_safe(me_pos);
+        }
+        (r.cached_gz_chim, r.cached_gz_target)
+    };
+    let me_in_air = (me_pos.z - gz_target) > 6.0;
 
     // Route incoming player damage from the core tiger + nearby explosions into `BossBrain`.
     let (phase_now, mounted_now) = {
@@ -676,25 +725,35 @@ fn tick_chimera(g: &Game<'_>, state: &SharedState) -> Result<()> {
         controls::disable(g, controls::JUMP);
         controls::disable(g, controls::ATTACK);
 
-        let chim_pos = state.borrow().rig.as_ref().unwrap().flight.pos;
-        let gz = ground_z_safe(chim_pos);
+        let gz = gz_chim;
 
-        let (new_pos, new_h, boost_on, airborne, spd) = {
-            let mut st = state.borrow_mut();
+        let (new_pos, new_h, new_vel, boost_on, airborne, spd) = {
+            let mut st_guard = state.borrow_mut();
+            let st = &mut *st_guard;
             let r = st.rig.as_mut().unwrap();
             fired_strike = r.flight.step_mounted(dt, input, gz);
             r.brain.pos = r.flight.pos;
             r.brain.heading = r.flight.heading;
+            r.brain.pitch_rad = r.flight.pitch_rad;
             r.brain.bank_deg = r.flight.bank_deg;
             r.brain.wing_phase = r.flight.wing_phase;
-            (r.flight.pos, r.flight.heading, input.boost, r.flight.airborne, r.flight.speed())
+            if !r.core_frozen {
+                r.core_frozen = true;
+                st.natives.set_frozen(core_handle, true);
+            }
+            (
+                r.flight.pos,
+                r.flight.heading,
+                r.flight.vel,
+                input.boost,
+                r.flight.airborne,
+                r.flight.speed(),
+            )
         };
 
-        let _ = core_ped.entity().set_position(new_pos);
+        set_ped_position_smooth(&core_ped, new_pos);
         let _ = core_ped.entity().set_heading(new_h);
-        // Keep the mounted player locked smoothly on the Chimera's saddle in world space!
-        let _ = me.entity().set_position(new_pos + RIDER_SADDLE_OFFSET);
-        let _ = me.entity().set_heading(new_h);
+        let _ = core_ped.entity().set_velocity(new_vel);
         let _ = g.offer_prompt("chimera_dismount", "Dismount Chimera");
 
         if boost_on && airborne {
@@ -721,28 +780,61 @@ fn tick_chimera(g: &Game<'_>, state: &SharedState) -> Result<()> {
         }
     } else if phase == BossPhase::Tamed {
         // Faithful companion autopilot + mount prompt when player approaches!
-        let chim_pos = state.borrow().rig.as_ref().unwrap().flight.pos;
-        let gz = ground_z_safe(chim_pos);
-        let (new_pos, new_h) = {
-            let mut st = state.borrow_mut();
+        let gz = gz_chim;
+        let (new_pos, new_h, new_vel, airborne) = {
+            let mut st_guard = state.borrow_mut();
+            let st = &mut *st_guard;
             let r = st.rig.as_mut().unwrap();
             r.flight.step_companion(dt, me_pos, me_vel.length(), gz);
             r.brain.pos = r.flight.pos;
             r.brain.heading = r.flight.heading;
+            r.brain.pitch_rad = r.flight.pitch_rad;
             r.brain.bank_deg = r.flight.bank_deg;
             r.brain.wing_phase = r.flight.wing_phase;
-            (r.flight.pos, r.flight.heading)
+            let want_frozen = r.flight.airborne;
+            if r.core_frozen != want_frozen {
+                r.core_frozen = want_frozen;
+                st.natives.set_frozen(core_handle, want_frozen);
+                if want_frozen {
+                    let _ = core_ped.clear_tasks();
+                } else {
+                    let _ = core_ped.stand_still(Some(60_000));
+                }
+            }
+            (r.flight.pos, r.flight.heading, r.flight.vel, r.flight.airborne)
         };
-        let _ = core_ped.entity().set_position(new_pos);
-        let _ = core_ped.entity().set_heading(new_h);
+        if airborne {
+            set_ped_position_smooth(&core_ped, new_pos);
+            let _ = core_ped.entity().set_heading(new_h);
+            let _ = core_ped.entity().set_velocity(new_vel);
+        } else if let Ok(real_pos) = core_ped.position() {
+            let mut st = state.borrow_mut();
+            if let Some(r) = &mut st.rig {
+                r.flight.pos = real_pos;
+                r.brain.pos = real_pos;
+            }
+        }
 
         if me_pos.distance(new_pos) <= 5.5 && me_veh.is_none() {
             let _ = g.offer_prompt("chimera_interact", "Mount Chimera");
         }
     } else if phase != BossPhase::Slain {
         // Wild Smart 3-Phase Boss Hunter AI!
-        let chim_pos = state.borrow().rig.as_ref().unwrap().brain.pos;
-        let gz_chim = ground_z_safe(chim_pos);
+        // Sync real grounded position back into BossBrain while the Tiger is running on all fours.
+        {
+            let mut st = state.borrow_mut();
+            if let Some(r) = &mut st.rig {
+                if !r.core_frozen {
+                    if let Ok(real_pos) = core_ped.position() {
+                        r.brain.pos = real_pos;
+                    }
+                    if let Ok(real_h) = core_ped.heading() {
+                        r.brain.heading = real_h;
+                    }
+                }
+            }
+        }
+
         let ctx = TargetContext {
             pos: me_pos,
             vel: me_vel,
@@ -751,22 +843,59 @@ fn tick_chimera(g: &Game<'_>, state: &SharedState) -> Result<()> {
             ground_z_at_chimera: gz_chim,
             ground_z_at_target: gz_target,
         };
-        let (new_pos, new_h, hud_line, raging, broken, show_hud) = {
-            let mut st = state.borrow_mut();
+        let (new_pos, new_h, new_vel, hud_line, raging, broken, show_hud, want_frozen, maneuver, issue_ground_task) = {
+            let mut st_guard = state.borrow_mut();
+            let st = &mut *st_guard;
             let show_hud = st.cfg.show_boss_hud;
             let r = st.rig.as_mut().unwrap();
             boss_action = r.brain.step(dt, &ctx);
+            let want_frozen = r.brain.is_airborne();
+            let transitioned = r.core_frozen != want_frozen;
+            if transitioned {
+                r.core_frozen = want_frozen;
+                st.natives.set_frozen(core_handle, want_frozen);
+                if want_frozen {
+                    let _ = core_ped.clear_tasks();
+                } else {
+                    r.last_ground_task_ms = 0;
+                }
+            }
+            let issue_ground_task = !want_frozen
+                && (transitioned || now.saturating_sub(r.last_ground_task_ms) >= 400);
+            if issue_ground_task {
+                r.last_ground_task_ms = now;
+            }
             (
                 r.brain.pos,
                 r.brain.heading,
+                r.brain.vel,
                 r.brain.format_boss_bar(),
                 r.brain.is_raging(),
                 r.brain.phase == BossPhase::BrokenTameable,
                 show_hud,
+                want_frozen,
+                r.brain.maneuver,
+                issue_ground_task,
             )
         };
-        let _ = core_ped.entity().set_position(new_pos);
-        let _ = core_ped.entity().set_heading(new_h);
+
+        if want_frozen {
+            // Smooth, non-warping per-frame aerial flight!
+            set_ped_position_smooth(&core_ped, new_pos);
+            let _ = core_ped.entity().set_heading(new_h);
+            let _ = core_ped.entity().set_velocity(new_vel);
+        } else if issue_ground_task {
+            // Real grounded Tiger locomotion (all 4 paws on terrain, real sprinting/panting anims!).
+            match maneuver {
+                Maneuver::MeleeFrenzy => {
+                    let _ = core_ped.go_to(me_pos, Gait::Sprint);
+                }
+                Maneuver::Staggered | Maneuver::BrokenDown => {
+                    let _ = core_ped.stand_still(Some(5000));
+                }
+                _ => {}
+            }
+        }
 
         // Offer Golden Tameable context prompt when broken & nearby!
         if broken && me_pos.distance(new_pos) <= 6.5 {
@@ -821,8 +950,9 @@ fn tick_chimera(g: &Game<'_>, state: &SharedState) -> Result<()> {
         }
     }
 
-    // Synchronize live animated wing-beat, coiling python tail, and dorsal crest every tick!
-    if let Some((core_h, parts, phase_rad, airborne, dive_f, raging, stag, bank_deg)) = {
+    // Apply per-frame RAGE9 crSkeleton sculpting (resizing, hiding unwanted body parts, and
+    // live wing-beat, serpent-tail whip, and dorsal-crest animation) with ZERO attach flicker!
+    let sculpt_anim_opt = {
         let st = state.borrow();
         st.rig.as_ref().map(|r| {
             let air = if r.brain.phase == BossPhase::Tamed {
@@ -830,62 +960,91 @@ fn tick_chimera(g: &Game<'_>, state: &SharedState) -> Result<()> {
             } else {
                 r.brain.is_airborne()
             };
-            (
-                r.core,
-                r.parts.clone(),
-                r.brain.wing_phase,
-                air,
-                r.brain.dive_factor(),
-                r.brain.is_raging() || (mounted_now && air),
-                r.brain.is_staggered_or_broken(),
-                r.brain.bank_deg,
-            )
+            let pitch = if r.brain.phase == BossPhase::Tamed {
+                r.flight.pitch_rad
+            } else {
+                r.brain.pitch_rad
+            };
+            SculptAnim {
+                phase_rad: r.brain.wing_phase,
+                airborne: air,
+                dive_factor: r.brain.dive_factor(),
+                raging: r.brain.is_raging() || (mounted_now && air),
+                staggered: r.brain.is_staggered_or_broken(),
+                bank_deg: r.brain.bank_deg,
+                pitch_rad: pitch,
+            }
         })
-    } {
+    };
+    if let Some(anim) = sculpt_anim_opt {
+        apply_core_sculpt(&core_ped, anim);
         let mut st = state.borrow_mut();
-        for part in parts {
-            let pose = compute_part_pose(part.role, phase_rad, airborne, dive_f, raging, stag, bank_deg);
-            st.natives.attach(part.handle, core_h, pose.offset, pose.rot_deg, true);
+        if let Some(rig) = &mut st.rig {
+            for part in &mut rig.parts {
+                if let Some(part_ped) = g.ped_from_handle(part.handle) {
+                    if part.profile.is_none() {
+                        part.profile = PartSculptProfile::from_live_ped(&part_ped, part.role);
+                    }
+                    if let Some(prof) = &part.profile {
+                        apply_part_sculpt(&part_ped, prof, anim);
+                    }
+                }
+            }
         }
     }
 
-    // Drive non-invasive DualSense & DualSense Edge haptics, adaptive triggers & lightbar!
-    let menu_open = g.menu_blocks_game_input();
-    let (cfg_copy, feedback_inp) = {
-        let st = state.borrow();
-        let inp = match &st.rig {
-            Some(r) => ChimeraFeedbackInput {
-                active: true,
-                mounted: r.mounted,
-                phase: r.brain.phase,
-                maneuver: r.brain.maneuver,
-                wing_phase: r.brain.wing_phase,
-                airborne: if r.brain.phase == BossPhase::Tamed { r.flight.airborne } else { r.brain.is_airborne() },
-                speed: if r.brain.phase == BossPhase::Tamed { r.flight.speed() } else { r.brain.vel.length() },
-                boost: r.mounted && last_flight_input.boost,
-                ascend: r.mounted && last_flight_input.ascend,
-                descend: r.mounted && last_flight_input.descend,
-                player_dist: me_pos.distance(r.brain.pos),
-                active_impulse: None,
-            },
-            None => ChimeraFeedbackInput {
-                active: false,
-                mounted: false,
-                phase: BossPhase::Slain,
-                maneuver: Maneuver::BrokenDown,
-                wing_phase: 0.0,
-                airborne: false,
-                speed: 0.0,
-                boost: false,
-                ascend: false,
-                descend: false,
-                player_dist: 999.0,
-                active_impulse: None,
-            },
-        };
-        (st.cfg, inp)
+    // Drive non-invasive DualSense & DualSense Edge haptics (throttled to ~25 ms for clean HID IO).
+    let run_ds = {
+        let mut st = state.borrow_mut();
+        if let Some(r) = &mut st.rig {
+            if now.saturating_sub(r.last_ds_ms) >= 25 {
+                r.last_ds_ms = now;
+                true
+            } else {
+                false
+            }
+        } else {
+            true
+        }
     };
-    state.borrow_mut().ds.update(g, &cfg_copy, now, menu_open, feedback_inp);
+    if run_ds {
+        let menu_open = g.menu_blocks_game_input();
+        let (cfg_copy, feedback_inp) = {
+            let st = state.borrow();
+            let inp = match &st.rig {
+                Some(r) => ChimeraFeedbackInput {
+                    active: true,
+                    mounted: r.mounted,
+                    phase: r.brain.phase,
+                    maneuver: r.brain.maneuver,
+                    wing_phase: r.brain.wing_phase,
+                    airborne: if r.brain.phase == BossPhase::Tamed { r.flight.airborne } else { r.brain.is_airborne() },
+                    speed: if r.brain.phase == BossPhase::Tamed { r.flight.speed() } else { r.brain.vel.length() },
+                    boost: r.mounted && last_flight_input.boost,
+                    ascend: r.mounted && last_flight_input.ascend,
+                    descend: r.mounted && last_flight_input.descend,
+                    player_dist: me_pos.distance(r.brain.pos),
+                    active_impulse: None,
+                },
+                None => ChimeraFeedbackInput {
+                    active: false,
+                    mounted: false,
+                    phase: BossPhase::Slain,
+                    maneuver: Maneuver::BrokenDown,
+                    wing_phase: 0.0,
+                    airborne: false,
+                    speed: 0.0,
+                    boost: false,
+                    ascend: false,
+                    descend: false,
+                    player_dist: 999.0,
+                    active_impulse: None,
+                },
+            };
+            (st.cfg, inp)
+        };
+        state.borrow_mut().ds.update(g, &cfg_copy, now, menu_open, feedback_inp);
+    }
 
     Ok(())
 }
@@ -1187,12 +1346,12 @@ fn register(m: &mut Mod) {
         },
     );
 
-    // Startup: initialize natives & start 50 ms master simulation loop
+    // Startup: initialize natives & start per-frame (~60 FPS) master simulation & skeleton loop
     let st_start = Rc::clone(&state);
     m.on_start(move |g| {
         st_start.borrow_mut().natives.ensure();
         viper::log!(
-            "raging-chimera v0.1.1 started (difficulty={}, tamed={}, colossal_wings={}, dualsense={}@{}%)",
+            "raging-chimera v0.1.2 started (difficulty={}, tamed={}, colossal_wings={}, dualsense={}@{}%)",
             st_start.borrow().cfg.difficulty.slug(),
             st_start.borrow().cfg.tamed,
             st_start.borrow().cfg.colossal_wings,
@@ -1200,7 +1359,7 @@ fn register(m: &mut Mod) {
             st_start.borrow().cfg.dualsense_strength
         );
         let st_loop = Rc::clone(&st_start);
-        g.every(50, move |g| {
+        g.every(1, move |g| {
             let _ = tick_chimera(g, &st_loop);
             Ok(Flow::Continue)
         });
@@ -1278,8 +1437,8 @@ mod tests {
 
     #[test]
     fn part_role_list_toggles_colossal_outer_wings() {
-        assert_eq!(desired_part_roles(true).len(), 6);
-        assert_eq!(desired_part_roles(false).len(), 4);
+        assert_eq!(desired_part_roles(true).len(), 4);
+        assert_eq!(desired_part_roles(false).len(), 3);
     }
 
     #[test]

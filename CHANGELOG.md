@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.1.2
+
+- **Cohesive Single-Entity Chimera Sculpting (`crSkeleton` Resizing & Partial Invisibility)**:
+  - Resized the **Bengal Tiger** core to colossal proportions (`1.45x`) with smooth airborne banking & dive-pitch posture.
+  - Replaced floating whole birds with a single centered **Golden Eagle** (plus optional layered **Black Vulture** outer pinions) embedded inside the Tiger's shoulder blades: the bird's head, beak, neck, torso, legs, and tail bones are collapsed to micro-scale (`0.0001`) inside the Tiger's chest while both wings are scaled up (`2.35x` / `2.80x`) and flapped procedurally around the shoulder joints every frame.
+  - Sculpted the **Two-Headed Alligator** dorsal crest (`0.78x`) to hide its rear body, all 4 legs, and tail so only the twin horned reptile heads & armored neck emerge organically from the Tiger's shoulders.
+  - Fused the **Burmese Python** (`1.20x`) directly into the Tiger's pelvis/hindquarters with a live traveling sinusoidal whip-tail wave.
+  - Sub-parts are now attached **once** to resolved anatomical spine/pelvis bones (never re-attached every tick) and silenced with cleared AI tasks.
+- **Silky-Smooth Per-Frame Movement & Grounding (Fixed Stepped Appear/Disappear Jumps)**:
+  - Upgraded the master simulation & skeleton loop from `50 ms` (20 Hz) to per-frame `1 ms` (~60 FPS) with cached 50 ms terrain raycasts.
+  - Replaced teleporting `set_position(..., warp = true)` with non-warping `engine::set_ped_position(..., false)` + velocity syncing during flight, eliminating step-jumps and LOD/culling pop.
+  - Unfroze the Bengal Tiger core during grounded phases (`MeleeFrenzy`, `Staggered`, `BrokenDown`, and perched tamed companion) so all 4 paws rest solidly on terrain and `MeleeFrenzy` runs with real GTA VI quadruped sprinting animations.
+  - Tightened aerial circling altitude (`+7.5 m`–`+10.5 m`), orbit radius (`12.5 m`), and dive telegraph height (`+11.5 m`) so the Chimera stays continuously visible in-frame instead of vanishing into the sky between passes.
+
 ## v0.1.1
 
 - Added full, non-invasive **DualSense & DualSense Edge** support (USB `0x02` & Bluetooth `0x31` with IEEE CRC-32, zero inline detours, never touches Edge NVRAM/profile reports, auto-releases cleanly to neutral `Off` on despawn/dismount/menu/unload, plus cooperative `viper-dualsense-options::aircraft_haptics` bus bridge):

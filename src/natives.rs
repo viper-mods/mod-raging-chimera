@@ -55,11 +55,12 @@ impl ChimeraNatives {
         );
     }
 
-    /// Attaches `child` rigidly onto `parent` with zero self-collision and exact relative angles.
+    /// Attaches `child` rigidly onto `parent` at `bone_idx` with zero self-collision and exact relative angles.
     pub fn attach(
         &mut self,
         child: ScriptHandle,
         parent: ScriptHandle,
+        bone_idx: i32,
         offset: Vec3,
         rot_deg: Vec3,
         is_ped: bool,
@@ -71,7 +72,7 @@ impl ChimeraNatives {
         let mut a = Args::new();
         a.handle(child)
             .handle(parent)
-            .i32(0)
+            .i32(bone_idx)
             .vec3(offset)
             .vec3(rot_deg)
             .bool(false)
@@ -132,6 +133,21 @@ impl ChimeraNatives {
         // SAFETY: verified APPLY_DAMAGE_TO_PED (0x29C0_E72B_968E_A831) layout.
         unsafe { raw_cmd::invoke(handler, &a, 0) };
         true
+    }
+}
+
+/// Moves a ped smoothly (`warp = false`) without resetting RAGE9 interpolation, culling, or
+/// attached child matrices. Falls back to `entity().set_position()` if unavailable.
+pub fn set_ped_position_smooth(ped: &Ped<'_>, pos: Vec3) {
+    if !pos.is_finite() {
+        return;
+    }
+    let ptr = ped.address();
+    if ptr != 0 {
+        // SAFETY: `ped` is a live checked handle from `Game`; `warp = false` moves continuously.
+        unsafe { engine::set_ped_position(ptr, pos, false) };
+    } else {
+        let _ = ped.entity().set_position(pos);
     }
 }
 
